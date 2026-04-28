@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DFS Management Console</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@600;700;800;900&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
+</head>
+<body>
+
+    <div class="header-bar">
+        <h1>DFS MANAGEMENT CONSOLE</h1>
+        <div class="system-status">
+            <span style="display:inline-block; width:12px; height:12px; background:var(--success); border-radius:50%;"></span>
+            CLUSTER ONLINE
+        </div>
+    </div>
+
+    <div class="container">
+        
+        <div class="panel">
+            <h3>Infrastructure Topology</h3>
+            <div id="node-grid" class="node-grid"></div>
+            
+            <h3 style="margin-top: 2rem;">Hardware Simulation</h3>
+            <div id="node-controls" class="control-group"></div>
+        </div>
+
+        <div class="panel">
+            <h3>Object Storage</h3>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Object ID</th>
+                        <th>Shards</th>
+                        <th>Availability Status</th>
+                    </tr>
+                </thead>
+                <tbody id="file-list"></tbody>
+            </table>
+
+            <h3 style="margin-top: 2rem;">Data Ingestion</h3>
+            <div class="control-group">
+                <input type="file" id="file-input">
+                <button class="btn" onclick="upload()">EXECUTE PARALLEL UPLOAD</button>
+            </div>
+            
+            <div id="upload-progress" class="progress-container">
+                <div id="progress-text" class="progress-text">PROCESSING INGESTION...</div>
+            </div>
+
+            <h3 style="margin-top: 2rem;">Data Retrieval</h3>
+            <div class="control-group">
+                <input type="text" id="dl-filename" placeholder="Enter object name">
+                <button class="btn" style="background: white; color: var(--primary); border: 2px solid var(--primary);" onclick="download()">FETCH OBJECT</button>
+            </div>
+        </div>
+
+        <div class="panel">
+            <div style="display: flex; justify-content: space-between; align-items: baseline;">
+                <h3>Telemetry Feed</h3>
+                <button class="btn-danger" style="padding: 0.2rem 0.5rem; font-size: 0.75rem; font-weight: 800;" onclick="clearTerminal()">CLEAR LOGS</button>
+            </div>
+            <div id="terminal" class="terminal"></div>
+            
+            <h3 style="margin-top: 2rem;">Cluster Metrics</h3>
+            <div>
+                <div class="metric-row">
+                    <span>Global Replication Factor</span>
+                    <span id="cluster-rf" class="metric-val">0.0x</span>
+                </div>
+                <div class="metric-row">
+                    <span>Active Quorum</span>
+                    <span id="active-count" class="metric-val">0</span>
+                </div>
+
+                <div class="daemon-container">
+                    <div class="daemon-header">
+                        <span>L1 Virtual Memory (LRU)</span>
+                        <span id="lru-status" style="color: var(--primary);">0/3 SLOTS</span>
+                    </div>
+                    <div class="lru-grid">
+                        <div id="lru-1" class="lru-slot">EMPTY</div>
+                        <div id="lru-2" class="lru-slot">EMPTY</div>
+                        <div id="lru-3" class="lru-slot">EMPTY</div>
+                    </div>
+
+                    <div class="daemon-header">
+                        <span>Cryptographic Scrubber</span>
+                        <span id="scrubber-status" style="color: var(--text-muted);">SLEEPING</span>
+                    </div>
+                    <div class="activity-bar" style="margin-bottom: 1.5rem;">
+                        <div id="scrubber-scanner" class="activity-scanner" style="opacity: 0; animation-play-state: paused;"></div>
+                    </div>
+
+                    <div class="daemon-header">
+                        <span>Predictive AI Agent</span>
+                        <span id="ai-status" style="color: var(--success);">OPTIMAL</span>
+                    </div>
+                    <div class="activity-bar">
+                        <div id="ai-pulse" class="activity-pulse"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        let lastLogCount = 0;
+        let pendingUploadFile = null; 
+        
+        // GLOBAL LRU STATE TRACKER
+        let lruCacheState = [];
+
+        function updateLRUUI() {
+            for(let i=0; i<3; i++) {
+                let slot = document.getElementById(`lru-${i+1}`);
+                if (lruCacheState[i]) {
+                    slot.innerText = lruCacheState[i];
+                    slot.title = lruCacheState[i]; // FIX: Tooltip for long filenames
+                    slot.className = "lru-slot filled";
+                } else {
+                    slot.innerText = "EMPTY";
+                    slot.title = "";
+                    slot.className = "lru-slot";
+                }
+            }
+            document.getElementById("lru-status").innerText = `${lruCacheState.length}/3 SLOTS`;
+        }
+
+        function upload() {
+            let fileInput = document.getElementById("file-input");
+            let f = fileInput.files[0];
+            if(!f) return alert("Select file");
+            
+            pendingUploadFile = f.name;
+
+            const progContainer = document.getElementById("upload-progress");
+            const progText = document.getElementById("progress-text");
+            progContainer.className = "progress-container active";
+            progText.innerText = `INGESTING [${f.name}] TO CLUSTER...`;
+
+            let fd = new FormData();
+            fd.append("file", f);
+
+            fetch("/upload", {method:"POST", body:fd})
+            .then(res => res.json())
+            .then(data => {
+                showLog(`[INFO] Upload process delegated to background workers: ${f.name}`);
+                fileInput.value = ""; 
+            });
+        }
+
+        function download() {
+            let name = document.getElementById("dl-filename").value;
+            if(!name) return alert("Enter filename");
+
+            showLog("[INFO] Initiating fetch protocol for: " + name);
+            fetch("/download", {
+                method:"POST",
+                headers: {"Content-Type":"application/json"},
+                body: JSON.stringify({filename:name})
+            })
+            .then(async res => {
+                const contentType = res.headers.get("content-type");
+                if (contentType && contentType.includes("application/json")) {
+                    let data = await res.json();
+                    showLog(`[ERROR] Fetch failed: ${data.error}`);
+                    alert(`SYSTEM ERROR:\n${data.error}`);
+                    return null;
+                }
+                return res.blob();
+            })
+            .then(blob => {
+                if(!blob) return;
+                let a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = name;
+                a.click();
+                showLog("[SUCCESS] Data reconstructed: " + name);
+                document.getElementById("dl-filename").value = "";
+            })
+            .catch(err => {
+                showLog(`[ERROR] Network failure: ${err}`);
+            });
+        }
+
+        function killNode(node) {
+            fetch("/kill", {
+                method:"POST",
+                headers: {"Content-Type":"application/json"},
+                body: JSON.stringify({node})
+            });
+            showLog("[CRITICAL] Termination signal sent to Node " + node);
+        }
+
+        function showLog(msg) {
+            const term = document.getElementById("terminal");
+            const div = document.createElement("div");
+            
+            // --- 1. THE SCRUBBER INTERCEPTOR ---
+            // Traps scrubber logs here so they don't flood the main terminal
+            if (msg.includes("[SCRUBBER]")) {
+                const scrubStatus = document.getElementById("scrubber-status");
+                const scanner = document.getElementById("scrubber-scanner");
+
+                if (msg.includes("SLEEPING")) {
+                    scrubStatus.innerText = "SLEEPING";
+                    scrubStatus.style.color = "var(--text-muted)";
+                    scanner.style.opacity = "0";
+                    scanner.style.animationPlayState = "paused";
+                } else {
+                    let scrubText = msg.split("[SCRUBBER] ")[1];
+                    scrubStatus.innerText = scrubText;
+                    scrubStatus.style.color = "var(--success)";
+                    scanner.style.opacity = "1";
+                    scanner.style.animationPlayState = "running";
+                    
+                    if(scrubText.includes("ANOMALY")) {
+                        scrubStatus.style.color = "var(--danger)";
+                    }
+                }
+                return; // 🛑 EXIT EARLY. Do not print this to the main terminal!
+            }
+
+            // --- 2. THE LRU INTERCEPTOR ENGINE ---
+            if (msg.includes("Page Fault") && msg.includes("Fetching")) {
+                let match = msg.match(/'([^']+)'/);
+                if (match) {
+                    let file = match[1];
+                    // Push to front of cache array, pop from back if > 3
+                    lruCacheState.unshift(file);
+                    if(lruCacheState.length > 3) lruCacheState.pop();
+                    updateLRUUI();
+                }
+            } else if (msg.includes("LRU Eviction")) {
+                let match = msg.match(/'([^']+)'/);
+                if (match) {
+                    lruCacheState = lruCacheState.filter(f => f !== match[1]);
+                    updateLRUUI();
+                }
+            } else if (msg.includes("LRU Cache Hit")) {
+                let match = msg.match(/'([^']+)'/);
+                if (match) {
+                    let file = match[1];
+                    // Move existing file to the front (Most Recently Used)
+                    lruCacheState = lruCacheState.filter(f => f !== file);
+                    lruCacheState.unshift(file);
+                    updateLRUUI();
+                    
+                    // Trigger the flash animation
+                    let slot = document.getElementById(`lru-1`); 
+                    if(slot) {
+                        slot.classList.remove("hit");
+                        void slot.offsetWidth; // Trigger DOM reflow to restart CSS animation
+                        slot.classList.add("hit");
+                    }
+                }
+            }
+            // ---------------------------------
+
+            // High contrast terminal colors for pure black background
+            if (msg.includes("TERMINATION") || msg.includes("fault") || msg.includes("FATAL") || msg.includes("[ERROR]") || msg.includes("[CRITICAL]")) {
+                div.className = "terminal-line log-error";
+            } else if (msg.includes("RECONSTRUCTING") || msg.includes("Warning") || msg.includes("[WARN]") || msg.includes("Page Fault")) {
+                div.className = "terminal-line log-warn";
+            } else if (msg.includes("purged") || msg.includes("[SYS]")) {
+                div.className = "terminal-line log-sys";
+            } else if (msg.includes("STABILIZED") || msg.includes("[SUCCESS]") || msg.includes("Cache Hit")) {
+                div.className = "terminal-line log-success";
+            } else {
+                div.className = "terminal-line";
+            }
+
+            // Stripping emojis for the enterprise look
+            div.innerText = `[${new Date().toLocaleTimeString()}] ${msg.replace(/[🚀🧩💾⚠️❌💀🗑️🔁✅🧹]/g, '')}`;
+            term.appendChild(div);
+            term.scrollTop = term.scrollHeight;
+        }
+         
+        function clearTerminal() {
+            document.getElementById("terminal").innerHTML = "";
+            showLog("[SYS] Telemetry buffer cleared by operator");
+        }
+
+        function updateUI() {
+            fetch("/logs")
+            .then(res => res.json())
+            .then(data => {
+                if(data.logs.length < lastLogCount) {
+                    document.getElementById("terminal").innerHTML = "";
+                    lastLogCount = 0; 
+                    showLog("[SYS] Master reboot detected. Re-syncing...");
+                    // Clear the LRU frontend state if master reboots
+                    lruCacheState = [];
+                    updateLRUUI();
+                }
+                if(data.logs.length > lastLogCount) {
+                    for(let i = lastLogCount; i < data.logs.length; i++) {
+                        showLog(data.logs[i]);
+                    }
+                    lastLogCount = data.logs.length;
+                }
+            })
+            .catch(err => console.error("Log error:", err));
+
+            fetch("/nodes")
+            .then(res => res.json())
+            .then(data => {
+                const grid = document.getElementById("node-grid");
+                const controls = document.getElementById("node-controls");
+                const activeCount = document.getElementById("active-count");
+                
+                // --- 3. THE AI PREDICTOR LOGIC ---
+                const degradedNodes = data.nodes.degraded;
+                const aiStatus = document.getElementById("ai-status");
+                const aiPulse = document.getElementById("ai-pulse");
+
+                if (degradedNodes && degradedNodes.length > 0) {
+                    aiStatus.innerText = "DEGRADATION DETECTED";
+                    aiStatus.style.color = "var(--warning)";
+                    aiPulse.style.background = "var(--warning)";
+                } else {
+                    aiStatus.innerText = "OPTIMAL";
+                    aiStatus.style.color = "var(--success)";
+                    aiPulse.style.background = "var(--success)";
+                }
+                // ---------------------------------
+                
+                let gridHTML = "";
+                let ctrlHTML = "";
+                
+                data.nodes.all.forEach(n => {
+                    const isDegraded = data.nodes.degraded && data.nodes.degraded.includes(n);
+                    const isOnline = data.nodes.active.includes(n);
+                    const telemetry = data.nodes.telemetry && data.nodes.telemetry[n] ? data.nodes.telemetry[n] : { ram_buffer_usage: 0 };
+                    const ramUsage = telemetry.ram_buffer_usage;
+                    const ramPercent = (ramUsage / 10) * 100; 
+                    const isLocked = ramUsage >= 10;
+                    
+                    let stateClass = 'offline';
+                    let stateText = 'UNREACHABLE';
+                    
+                    if (isLocked) {
+                        stateClass = 'locked'; 
+                        stateText = 'I/O BLOCKED';
+                    } else if (isDegraded) {
+                        stateClass = 'degraded';
+                        stateText = 'DEGRADED';
+                    } else if (isOnline) {
+                        stateClass = 'online';
+                        stateText = 'HEALTHY';
+                    }
+
+                    gridHTML += `
+                        <div class="node-card ${stateClass}">
+                            <div class="semaphore-badge">LOCK</div>
+                            <div class="node-title">UNIT ${n}</div>
+                            <div class="node-status">${stateText}</div>
+                            
+                            <div style="margin-top: 1rem;">
+                                <div style="display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-main); font-weight: 800;">
+                                    <span>RAM Queue</span>
+                                    <span>${ramUsage}/10</span>
+                                </div>
+                                <div class="ram-container">
+                                    <div class="ram-fill ${isLocked ? 'locked' : ''}" style="width: ${ramPercent}%;"></div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                    
+                    if(isOnline || isDegraded) {
+                        ctrlHTML += `<button class="btn btn-danger" onclick="killNode(${n})">TERMINATE UNIT ${n}</button>`;
+                    }
+                });
+                
+                grid.innerHTML = gridHTML;
+                controls.innerHTML = ctrlHTML || "<p style='font-size:0.9rem; font-weight:700; color:var(--text-muted);'>NO ACTIVE HARDWARE</p>";
+                activeCount.innerText = data.nodes.active.length;
+                document.getElementById("cluster-rf").innerText = data.nodes.cluster_rf.toFixed(1) + "x";
+            })
+            .catch(err => console.error("Node error:", err));
+
+            fetch("/stats")
+            .then(res => res.json())
+            .then(data => {
+                const list = document.getElementById("file-list");
+                
+                if (pendingUploadFile) {
+                    const fileExists = data.stats.find(f => f.name === pendingUploadFile);
+                    if (fileExists) {
+                        const progContainer = document.getElementById("upload-progress");
+                        const progText = document.getElementById("progress-text");
+                        progText.innerText = "INGESTION COMPLETE.";
+                        setTimeout(() => {
+                            progContainer.className = "progress-container";
+                            pendingUploadFile = null;
+                        }, 3000);
+                    }
+                }
+
+                list.innerHTML = data.stats.map(f => `
+                    <tr>
+                        <td style="font-weight: 800;">${f.name}</td>
+                        <td>
+                            <div style="font-size: 0.95rem; font-weight: 700;">${f.chunks} blocks</div>
+                            <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 2px;">~${(f.chunks * 0.5).toFixed(1)} MB</div>
+                        </td>
+                        <td>
+                            <div style="display: flex; gap: 1rem; align-items: center;">
+                                <div style="flex-grow: 1;">
+                                    <div style="font-size: 0.75rem; font-weight: 800; margin-bottom: 4px; color: var(--text-main);">
+                                        RF: ${f.actual_rf}x / TARGET: ${f.target_rf}x
+                                    </div>
+                                    <div class="health-bar">
+                                        <div class="health-fill" style="width: ${f.health}%"></div>
+                                    </div>
+                                </div>
+                                <button class="btn-danger" style="padding: 0.3rem 0.6rem; font-size: 0.75rem; font-weight: 800; border-radius: 0.25rem;" onclick="deleteFile('${f.name}')">DELETE</button>
+                            </div>
+                        </td>
+                    </tr>
+                `).join("");
+            })
+            .catch(err => console.error("Stat error:", err));
+        }
+
+        function deleteFile(filename) {
+            if(confirm(`Confirm deletion of object: ${filename}?`)) {
+                fetch("/delete", {
+                    method: "POST",
+                    headers: {"Content-Type": "application/json"},
+                    body: JSON.stringify({filename: filename})
+                });
+                showLog(`[SYS] Purge command executed for object: ${filename}`);
+            }
+        }
+
+        setInterval(updateUI, 2000);
+        updateUI();
+    </script>
+</body>
+</html>
